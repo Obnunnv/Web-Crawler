@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="bassoon-token" content="__TOKEN__">
+<title>Bassoon Crawler</title>
+<style>
+[hidden]{display:none!important}
+:root{color-scheme:light dark;font:15px system-ui,sans-serif;--accent:#526dcc;--line:#8885}
+body{margin:0;background:light-dark(#f4f6fa,#171a20);color:light-dark(#182235,#e8eaf0)}
+header{padding:20px 5%;background:#273967;color:white}h1,h2,h3{margin:.3em 0}
+main{max-width:1250px;margin:auto;padding:20px;display:grid;grid-template-columns:300px minmax(0,1fr);gap:18px}
+section,aside{border:1px solid var(--line);border-radius:10px;padding:16px;background:light-dark(white,#22262e);min-width:0}
+label{display:block;margin:10px 0 4px}input,textarea,select,button{font:inherit;box-sizing:border-box}
+input:not([type=checkbox]),textarea,select{width:100%;padding:8px;border:1px solid var(--line);border-radius:5px}
+button{padding:8px 12px;cursor:pointer;border:1px solid var(--line);border-radius:6px}
+button.primary{background:var(--accent);color:white}button:disabled{opacity:.5;cursor:default}
+.stack{display:grid;gap:14px;align-content:start}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row>*{flex:1}.muted{opacity:.75;font-size:.9em}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));gap:8px}
+.card{border:1px solid var(--line);padding:10px;border-radius:7px}.card strong{font-size:1.65em;display:block}
+.list{max-height:280px;overflow:auto}.job,.entry{display:block;width:100%;text-align:left;margin:4px 0;overflow-wrap:anywhere}
+.selected{outline:2px solid var(--accent)}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto}
+.bar{display:flex;align-items:center;gap:8px;margin:6px 0;overflow-wrap:anywhere}.bar span{min-width:100px;max-width:45%}
+.fill{height:10px;background:var(--accent);border-radius:3px;min-width:2px}
+svg{width:100%;max-height:350px;border:1px solid var(--line);border-radius:6px}
+#error{color:light-dark(#a11616,#ffaaaa);white-space:pre-wrap}a{color:light-dark(#284da9,#a9baff)}
+@media(max-width:760px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>Bassoon Crawler</h1><div>Local crawl management and inspection</div></header>
+<main>
+<aside class="stack">
+<div><h2>New crawl</h2>
+<form id="create">
+<label for="seeds">Seed URLs, one per line</label><textarea id="seeds" rows="4" required placeholder="https://example.com/"></textarea>
+<div class="row"><div><label for="depth">Depth</label><input id="depth" type="number" min="0" max="50" value="3"></div>
+<div><label for="pages">Page limit</label><input id="pages" type="number" min="1" max="1000000" value="1000"></div></div>
+<div class="row"><div><label for="workers">Concurrency</label><input id="workers" type="number" min="1" max="100" value="10"></div>
+<div><label for="delay">Delay (s)</label><input id="delay" type="number" min="0" max="3600" step=".1" value="1"></div></div>
+<label><input id="subdomains" type="checkbox"> Include subdomains</label>
+<label><input id="sitemaps" type="checkbox" checked> Discover sitemaps</label>
+<label><input id="render" type="checkbox"> Render JavaScript (requires isolated browser setup)</label>
+<details><summary>Advanced settings</summary>
+<label for="agent">User agent</label><input id="agent" value="MiniatureBassoon/0.1">
+<label for="origin">Per-origin concurrency</label><input id="origin" type="number" min="1" max="20" value="2">
+<label for="retries">Retries</label><input id="retries" type="number" min="0" max="10" value="3">
+<label for="timeout">Timeout (s)</label><input id="timeout" type="number" min="1" max="120" value="20">
+<label for="headers">Extra headers (JSON object)</label><textarea id="headers" rows="2">{}</textarea>
+<label><input id="private" type="checkbox"> Allow private networks (trusted local targets only)</label>
+</details><p><button class="primary" type="submit">Create and start</button></p>
+</form></div>
+<div><h2>Crawls</h2><div id="jobs" class="list"></div></div>
+</aside>
+<div class="stack">
+<section><h2 id="heading">Select a crawl</h2><div id="error" role="alert"></div>
+<div class="row" id="actions" hidden>
+<button id="start">Resume</button><button id="pause">Pause</button><button id="revisit">Revisit</button>
+</div><p id="exports"></p><div id="cards" class="cards"></div></section>
+<section><h2>Domain distribution</h2><div id="domains" class="list muted">No data yet.</div></section>
+<section><h2>Crawl link map</h2><p class="muted">Sample of recorded links, up to 80 nodes.</p>
+<svg id="graph" viewBox="0 0 600 320" role="img" aria-label="Crawl link graph"></svg></section>
+<section><h2>Pages and search</h2>
+<form id="search" class="row"><input id="query" placeholder="Search indexed title and text"><button>Search</button><button type="button" id="all">All pages</button></form>
+<div id="results" class="list"></div><div class="row"><button id="prev">Previous</button><button id="next">Next</button></div>
+<h3>Page inspection</h3><pre id="detail">Select a page.</pre></section>
+<section><h2>Recent errors</h2><div id="errors" class="list"></div></section>
+</div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const token=document.querySelector('meta[name=bassoon-token]').content;
+let selected=null, offset=0, searching=false, currentStatus='';
+function el(tag,txt,cls){const n=document.createElement(tag);if(txt!==undefined)n.textContent=txt;if(cls)n.className=cls;return n}
+function clear(id){$(id).replaceChildren()}
+function error(e){$('error').textContent=e?String(e.message||e):''}
+async function api(path,body){
+ const opt=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json','X-Bassoon-Token':token},body:JSON.stringify(body)};
+ const r=await fetch('/api/crawls'+path,opt);const data=await r.json();
+ if(!r.ok)throw Error(data.error||r.statusText);return data
+}
+async function jobs(){
+ const list=await api('');clear('jobs');
+ for(const j of list){const b=el('button',j.config.seeds[0]+' · '+j.status,'job'+(j.id===selected?' selected':''));
+ b.onclick=()=>select(j.id).catch(error);$('jobs').append(b)}
+}
+async function select(id){selected=id;offset=0;searching=false;$('query').value='';$('detail').textContent='Select a page.';error();await refresh();await pages()}
+function graph(edges){
+ clear('graph');const svg=$('graph'), ns='http://www.w3.org/2000/svg', nodes=new Map();
+ for(const e of edges){for(const u of [e.source,e.target])if(nodes.size<80&&!nodes.has(u))nodes.set(u,nodes.size)}
+ const point=i=>{const a=2*Math.PI*i/Math.max(nodes.size,1);return [300+245*Math.cos(a),160+125*Math.sin(a)]};
+ for(const e of edges){if(!nodes.has(e.source)||!nodes.has(e.target))continue;
+ const [x,y]=point(nodes.get(e.source)),[a,b]=point(nodes.get(e.target));const l=document.createElementNS(ns,'line');
+ for(const [k,v] of Object.entries({x1:x,y1:y,x2:a,y2:b,stroke:e.internal?'#7489ce':'#999', 'stroke-opacity':'.35'}))l.setAttribute(k,v);svg.append(l)}
+ for(const [u,i] of nodes){const [x,y]=point(i),c=document.createElementNS(ns,'circle');c.setAttribute('cx',x);c.setAttribute('cy',y);c.setAttribute('r',4);c.setAttribute('fill','#526dcc');
+ const t=document.createElementNS(ns,'title');t.textContent=u;c.append(t);svg.append(c)}
+}
+async function refresh(){
+ await jobs();if(!selected)return;
+ const id=selected;const [j,s]=await Promise.all([api('/'+id),api('/'+id+'/stats')]);if(id!==selected)return;
+ currentStatus=j.status;$('heading').textContent=j.config.seeds[0]+' · '+j.status;
+ $('actions').hidden=false;$('actions').style.display='flex';$('start').disabled=j.status!=='paused';$('pause').disabled=j.status!=='running';
+ clear('exports');for(const f of ['json','jsonl','csv']){const a=el('a','Export '+f.toUpperCase());a.href='/api/crawls/'+id+'/export?format='+f;a.style.marginRight='12px';$('exports').append(a)}
+ clear('cards');for(const [k,v] of Object.entries({...s.states,...s.changes})){const c=el('div',undefined,'card');c.append(el('strong',v),el('span',k));$('cards').append(c)}
+ clear('domains');const entries=Object.entries(s.domains).sort((a,b)=>b[1]-a[1]), max=entries[0]?.[1]||1;
+ if(!entries.length)$('domains').append(el('span','No pages yet.'));
+ for(const [host,n] of entries.slice(0,30)){const r=el('div',undefined,'bar'), bar=el('div',undefined,'fill');bar.style.width=(100*n/max)+'%';r.append(el('span',host),bar,el('small',n));$('domains').append(r)}
+ graph(s.edges);clear('errors');for(const e of s.errors)$('errors').append(el('div',e.url+' · '+e.message,'entry'));
+}
+async function pages(){
+ if(!selected)return;const id=selected;
+ const rows=await api('/'+id+(searching?'/search?q='+encodeURIComponent($('query').value):'/pages?limit=25&offset='+offset));
+ if(id!==selected)return;clear('results');
+ for(const p of rows){const b=el('button',(p.title||p.url)+' · '+p.change,'entry');b.onclick=()=>{$('detail').textContent=JSON.stringify({url:p.url,change:p.change,fingerprint:p.fingerprint,...p.data},null,2)};$('results').append(b)}
+ $('prev').disabled=searching||offset===0;$('next').disabled=searching||rows.length<25;
+}
+$('create').onsubmit=async e=>{e.preventDefault();try{error();const options={
+ seeds:$('seeds').value.split(/\n/).map(s=>s.trim()).filter(Boolean),max_depth:+$('depth').value,max_pages:+$('pages').value,
+ concurrency:+$('workers').value,delay:+$('delay').value,subdomains:$('subdomains').checked,sitemaps:$('sitemaps').checked,
+ render_js:$('render').checked,user_agent:$('agent').value,per_origin:+$('origin').value,retries:+$('retries').value,
+ timeout:+$('timeout').value,headers:JSON.parse($('headers').value),allow_private:$('private').checked};
+ const j=await api('',options);await api('/'+j.id+'/start',{});await select(j.id)
+ }catch(e){error(e)}};
+for(const action of ['start','pause','revisit'])$(action).onclick=async()=>{try{error();const r=await api('/'+selected+'/'+action,{});if(action==='revisit')await select(r.id);else await refresh()}catch(e){error(e)}};
+$('search').onsubmit=e=>{e.preventDefault();searching=true;offset=0;pages().catch(error)};
+$('all').onclick=()=>{searching=false;offset=0;pages().catch(error)};
+$('prev').onclick=()=>{offset=Math.max(0,offset-25);pages().catch(error)};
+$('next').onclick=()=>{offset+=25;pages().catch(error)};
+refresh().catch(error);
+setInterval(()=>{refresh().catch(error);if(selected&&currentStatus==='running'&&!searching&&offset===0)pages().catch(error)},2000);
+</script>
+</body>
+</html>
+
