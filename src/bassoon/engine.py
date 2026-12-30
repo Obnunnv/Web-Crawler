@@ -109,7 +109,7 @@ class OriginGate:
         lock = self.locks.setdefault(key, asyncio.Lock())
         async with slot:
             async with lock:
-                wait = self.last.get(key, 0) + self.delay - time.monotonic()
+                wait = self.last[key] + self.delay - time.monotonic() if key in self.last else 0
                 while wait > 0:
                     if self.stop.is_set():
                         raise CrawlPaused
@@ -292,6 +292,7 @@ class Crawler:
                 await asyncio.gather(*active, return_exceptions=True)
             self.store.set_status(job, "paused")
             raise
+
 
 
 
