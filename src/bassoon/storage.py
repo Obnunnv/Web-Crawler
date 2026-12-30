@@ -13,7 +13,7 @@ Row = dict[str, Any]
 
 
 class Storage(Protocol):
-    def create_crawl(self, config: Row) -> str: ...
+    def create_crawl(self, config: Row, owner_id: str | None = None) -> str: ...
     def enqueue(self, crawl: str, url: str, depth: int, max_discovered: int | None = None) -> None: ...
     def claim(self, crawl: str, now: float | None = None, lease_seconds: float = 120,
               max_pages: int = 1000) -> Row | None: ...
@@ -28,8 +28,9 @@ class Storage(Protocol):
     def pages(self, crawl: str, limit: int = 10000, offset: int = 0) -> list[Row]: ...
     def search(self, crawl: str, query: str, limit: int = 50) -> list[Row]: ...
     def stats(self, crawl: str) -> Row: ...
-    def revisit(self, source: str, config: Row) -> str: ...
+    def revisit(self, source: str, config: Row, owner_id: str | None = None) -> str: ...
     def recover_interrupted(self) -> None: ...
+    def delete_crawl(self, crawl: str) -> None: ...
 
 
 def fingerprint(page: Row) -> str:
@@ -47,7 +48,7 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA journal_mode=WAL")
             version = self.db.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+            if version > 2:
                 raise RuntimeError("Database schema is newer than this application")
             if version == 0:
                 self.db.executescript("""
@@ -86,17 +87,21 @@ class Store:
                 PRAGMA user_version=1;
                 COMMIT;
                 """)
+                version = 1
+            if version < 2:
+                from .schema import migrate_v2
+                migrate_v2(self.db)
 
     def close(self) -> None:
         with self.lock:
             self.db.close()
 
-    def create_crawl(self, config: Row) -> str:
+    def create_crawl(self, config: Row, owner_id: str | None = None) -> str:
         crawl = uuid.uuid4().hex
         now = time.time()
         with self.lock, self.db:
-            self.db.execute("INSERT INTO crawls VALUES(?,?,?,?,?)",
-                            (crawl, json.dumps(config), "paused", now, now))
+            self.db.execute("INSERT INTO crawls(id,config,status,created,updated,owner_id) VALUES(?,?,?,?,?,?)",
+                            (crawl, json.dumps(config), "paused", now, now, owner_id))
         return crawl
 
     def get_crawl(self, crawl: str) -> Row:
@@ -169,7 +174,8 @@ class Store:
             self.db.execute("BEGIN IMMEDIATE")
             if token is not None:
                 self._check_token(crawl, url, token)
-            prior = self.db.execute("SELECT fingerprint FROM observations WHERE url=?", (url,)).fetchone()
+            owner = self.db.execute("SELECT owner_id FROM crawls WHERE id=?", (crawl,)).fetchone()[0] or "__legacy__"
+            prior = self.db.execute("SELECT fingerprint FROM observations WHERE owner_id=? AND url=?", (owner, url)).fetchone()
             change = "new" if prior is None else ("unchanged" if prior[0] == digest else "changed")
             self.db.execute("""INSERT INTO pages(crawl,url,final_url,title,text,data,fingerprint,change,fetched)
                 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(crawl,url) DO UPDATE SET
@@ -177,8 +183,8 @@ class Store:
                 fingerprint=excluded.fingerprint,change=excluded.change,fetched=excluded.fetched""",
                 (crawl, url, page.get("final_url", url), page.get("title", ""), page.get("text", ""),
                  json.dumps(page, ensure_ascii=False), digest, change, time.time()))
-            self.db.execute("""INSERT INTO observations VALUES(?,?) ON CONFLICT(url)
-                DO UPDATE SET fingerprint=excluded.fingerprint""", (url, digest))
+            self.db.execute("""INSERT INTO observations VALUES(?,?,?) ON CONFLICT(owner_id,url)
+                DO UPDATE SET fingerprint=excluded.fingerprint""", (owner, url, digest))
             for target, internal in links or []:
                 self.db.execute("INSERT OR IGNORE INTO links VALUES(?,?,?,?)",
                                 (crawl, url, target, int(internal)))
@@ -255,9 +261,9 @@ class Store:
             return {"states": states, "changes": changes, "domains": domains,
                     "errors": errors, "edges": edges}
 
-    def revisit(self, source: str, config: Row) -> str:
+    def revisit(self, source: str, config: Row, owner_id: str | None = None) -> str:
         self.get_crawl(source)
-        crawl = self.create_crawl(config)
+        crawl = self.create_crawl(config, owner_id)
         with self.lock, self.db:
             self.db.execute("""INSERT INTO frontier(crawl,url,depth)
                 SELECT ?,url,depth FROM frontier WHERE crawl=?""", (crawl, source))
@@ -282,5 +288,28 @@ class Store:
                 attempts=max(0,attempts-1) WHERE crawl=? AND url=?""", (crawl, url))
 
 
+
+
+
+
+
+    def delete_crawl(self, crawl: str) -> None:
+        with self.lock, self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT owner_id,status FROM crawls WHERE id=?", (crawl,)).fetchone()
+            if not row or row["status"] == "running":
+                raise ValueError("Crawl is missing or running")
+            owner = row["owner_id"]
+            for table in ("shares", "links", "errors", "frontier", "pages"):
+                self.db.execute(f"DELETE FROM {table} WHERE crawl=?", (crawl,))
+            self.db.execute("DELETE FROM crawls WHERE id=?", (crawl,))
+            if owner:
+                self.db.execute("DELETE FROM observations WHERE owner_id=?", (owner,))
+                self.db.execute("""INSERT INTO observations(owner_id,url,fingerprint)
+                    SELECT ?,url,fingerprint FROM (
+                      SELECT p.url,p.fingerprint,ROW_NUMBER() OVER
+                      (PARTITION BY p.url ORDER BY p.fetched DESC,p.id DESC) AS rn
+                      FROM pages p JOIN crawls c ON c.id=p.crawl WHERE c.owner_id=?
+                    ) WHERE rn=1""", (owner, owner))
 
 

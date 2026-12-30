@@ -1,94 +1,82 @@
 # Bassoon Crawler
 
-A local-first web crawler with a durable SQLite frontier, full-text search, incremental revisits, and a browser dashboard. The core application uses Python's standard library.
+A local-first, multi-operator web crawler. Operators can manage independent crawls, share selected jobs, search extracted content, and inspect progress through an authenticated browser interface.
 
-## Quick start
+The core runtime uses Python 3.12+ and SQLite with FTS5. It needs no cloud services or third-party Python packages.
 
-Requirements are Python 3.12 or newer and SQLite with FTS5 enabled.
+## Local Python deployment
 
-From the repository root, run the dashboard without installing dependencies.
+From the repository root, create the first administrator and start the dashboard.
 
 ```bash
+PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite init-admin admin
 PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite serve
 ```
 
-Open http://127.0.0.1:8080. Enter seed URLs, choose limits, and create a crawl. The dashboard shows progress, domain distribution, sampled link maps, errors, searchable pages, and page details. It supports pausing, resuming, revisiting, and exporting.
+Open http://127.0.0.1:8080. Sign in and create additional accounts under Administration. Passwords must contain at least 12 characters. There is no default password.
 
-For an installed command, create a virtual environment and install the package.
+For an existing v1 database, back it up and stop the old application first. Add `--adopt-legacy` to the init-admin command to assign all previous crawls to the new administrator, or adopt them later through Administration. Unassigned legacy data is inaccessible to operators.
+
+## Local Docker Compose
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -e .
-bassoon --db bassoon.sqlite serve
+docker compose build
+docker compose run --rm app init-admin admin
+docker compose up -d
 ```
 
-The editable installation uses setuptools as its build backend. Core runtime dependencies are empty.
+Open http://127.0.0.1:8080. The named volume retains data across restarts. Set `BASSOON_LOCAL_PORT` in `.env` to change the host port. Copy `.env.example` for examples.
+
+## Remote deployment
+
+Configure a DNS name pointing to your server and allow inbound TCP ports 80 and 443 to the proxy. Set `BASSOON_DOMAIN` in `.env` or the shell, then run
+
+```bash
+docker compose -f compose.remote.yml build
+docker compose -f compose.remote.yml run --rm app init-admin admin
+docker compose -f compose.remote.yml up -d
+```
+
+Open `https://YOUR_DOMAIN`. Caddy terminates HTTPS and stores certificates in named volumes. The application port is private to the container networks. See [deployment](docs/deployment.md) for private TLS, backups, and configuration.
+
+## Features
+
+- Durable asynchronous crawling with depth, page, discovery and rate limits
+- Robots rules, sitemaps, URL deduplication, redirects and retries
+- HTML, XML, RSS, Atom, optional PDF extraction and optional isolated browser rendering
+- SQLite FTS5 search, content fingerprints and incremental revisits
+- JSON, JSONL and CSV export
+- Concurrent jobs with shared outbound request limits
+- Independent accounts, configurable roles, explicit crawl sharing and audit history
+- Web administration for users, roles, limits, integration policy and service health
 
 ## Command line
 
-The examples below use the installed `bassoon` command. Without installation, prefix commands with `PYTHONPATH=src python3 -m bassoon` instead.
+All data commands require an account. Passwords are prompted interactively. For automation, use `--password-stdin` with a protected input source.
 
 ```bash
-bassoon --db crawl.sqlite crawl https://example.com/ --depth 2 --pages 100
-bassoon --db crawl.sqlite status
-bassoon --db crawl.sqlite create https://example.com/ --pages 50
-bassoon --db crawl.sqlite run JOB_ID
-bassoon --db crawl.sqlite revisit JOB_ID
-bassoon --db crawl.sqlite run NEW_JOB_ID
-bassoon --db crawl.sqlite search JOB_ID "search terms"
-bassoon --db crawl.sqlite export JOB_ID --format jsonl > pages.jsonl
-bassoon --db crawl.sqlite export JOB_ID --format csv > pages.csv
+PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite --user alice status
+PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite --user alice crawl https://example.com/ --pages 100
+PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite --user alice search JOB_ID "search terms"
+PYTHONPATH=src python3 -m bassoon --db bassoon.sqlite --user alice export JOB_ID --format jsonl
 ```
 
-`crawl` runs in the foreground and prints its job ID. `create` creates a paused job. Interrupt a foreground run with Ctrl-C, then use `run` to resume. `revisit` creates a separate paused job from the earlier frontier and preserves previous results. Run or start the new job to compare its content fingerprints.
+Use `create` for a paused job, `run JOB_ID` to resume, and `revisit JOB_ID` to create a new comparison job. A running server owns job execution for its database. Other CLI processes can inspect or create paused jobs while it runs.
 
-## Capabilities
+## Documentation
 
-- Breadth-first crawling with depth, page-attempt, and discovery limits
-- Per-origin spacing and concurrency, bounded HTTP responses, retries, and redirect validation
-- Robots rules, declared sitemap indexes and gzipped sitemaps
-- HTML metadata, headings, links, canonical hints, and JSON-LD
-- XML, RSS, Atom, plain text, and optional PDF extraction
-- SQLite persistence, crash recovery, FTS5 search, and change classification
-- JSON, JSONL, and spreadsheet-safe CSV exports
-- Optional JavaScript rendering with separately configured network isolation
+- [Architecture](docs/architecture.md)
+- [Configuration and API](docs/configuration.md)
+- [Security](docs/security.md)
+- [Deployment and recovery](docs/deployment.md)
+- [Migration plan](docs/multi-operator-migration.md)
+- [Testing](docs/testing.md)
 
-The default scope is the seed hostnames. Subdomains are opt-in. External links are recorded but are not fetched. Canonical declarations are retained as hints and do not merge pages automatically.
-
-## Optional integrations
-
-PDF extraction requires the `pdf` extra.
+## Verification
 
 ```bash
-python -m pip install -e '.[pdf]'
-```
-
-JavaScript rendering requires Playwright and its Chromium browser.
-
-```bash
-python -m pip install -e '.[browser]'
-python -m playwright install chromium
-```
-
-Rendering also requires an independently isolated browser network and an egress proxy that blocks private, local, metadata, and other non-public destinations. Configure `BASSOON_BROWSER_PROXY` with the proxy URL and set `BASSOON_BROWSER_ISOLATED=1` only after enforcing those controls. Enable rendering per crawl. The environment variable is an operator assertion, not an isolation mechanism. See [security](docs/security.md).
-
-## Tests
-
-```bash
-PYTHONPATH=src python3 -m unittest discover -s tests
+PYTHONPATH=src python3 -m unittest discover -s tests -v
 python3 -m compileall -q src tests
 ```
 
-The suite uses deterministic fetch fixtures and temporary databases. Live HTTP tests use loopback sockets and skip when the environment prohibits listening sockets. Browser rendering and PDF extraction require their optional dependencies and separate environment validation.
-
-## Further documentation
-
-- [Architecture and storage](docs/architecture.md)
-- [Configuration and API](docs/configuration.md)
-- [Security and deployment](docs/security.md)
-- [Testing and development](docs/testing.md)
-
-## Deployment boundary
-
-The dashboard binds to loopback and is intended for one trusted local operator. A single job-owning process can use each database at a time. This application does not provide multi-user authentication or distributed crawling. Do not expose the dashboard directly to the internet.
+Live HTTP tests require loopback sockets. Optional PDF and browser integrations require separate dependencies and security controls.

@@ -121,10 +121,48 @@ class OriginGate:
             return await fetcher.fetch(url)
 
 
+class SharedGate:
+    """Coordinate outbound request limits across job event loops."""
+    def __init__(self, max_requests: int = 40):
+        self.max_requests = max_requests
+        self.lock = threading.Lock()
+        self.active = 0
+        self.origins: dict[str, list[int]] = {}
+        self.last: dict[str, tuple[float, float]] = {}
+
+    async def fetch(self, fetcher: Fetcher, url: str, delay: float, limit: int,
+                    stop: threading.Event) -> Response:
+        key = origin(url)
+        while True:
+            if stop.is_set():
+                raise CrawlPaused
+            with self.lock:
+                limits = self.origins.get(key, [])
+                last, prior_delay = self.last.get(key, (0, 0))
+                wait = max(0, last + max(delay, prior_delay) - time.monotonic()) if key in self.last else 0
+                if (not wait and self.active < self.max_requests and
+                        len(limits) < min([limit, *limits])):
+                    self.origins[key] = [*limits, limit]
+                    self.active += 1
+                    self.last[key] = (time.monotonic(), delay)
+                    break
+            await asyncio.sleep(min(max(wait, .02), .25))
+        try:
+            return await fetcher.fetch(url)
+        finally:
+            with self.lock:
+                self.active -= 1
+                self.origins[key].remove(limit)
+                if not self.origins[key]:
+                    del self.origins[key]
+
+ 
 class Crawler:
-    def __init__(self, store: Storage, fetcher: Fetcher | None = None):
+    def __init__(self, store: Storage, fetcher: Fetcher | None = None,
+                 shared_gate: SharedGate | None = None):
         self.store = store
         self.fetcher = fetcher
+        self.shared_gate = shared_gate
 
     async def run(self, job: str, config: CrawlConfig,
                   stop: threading.Event | None = None) -> None:
@@ -138,6 +176,8 @@ class Crawler:
         discovered: set[str] = set()
 
         async def request(url: str) -> Response:
+            if self.shared_gate:
+                return await self.shared_gate.fetch(fetcher, url, config.delay, config.per_origin, stop)
             return await gate.fetch(fetcher, url)
 
         async def robots_for(url: str) -> Robots:
@@ -292,6 +332,7 @@ class Crawler:
                 await asyncio.gather(*active, return_exceptions=True)
             self.store.set_status(job, "paused")
             raise
+
 
 
 

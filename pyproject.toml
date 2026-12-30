@@ -1,6 +1,6 @@
 [project]
 name = "miniature-bassoon"
-version = "0.1.0"
+version = "0.2.0"
 description = "A durable local-first web crawler"
 requires-python = ">=3.12"
 dependencies = []
@@ -28,5 +28,7 @@ python_version = "3.12"
 ignore_missing_imports = true
 
 [tool.setuptools.package-data]
-bassoon = ["dashboard.html"]
+bassoon = ["dashboard.html", "app.js", "app.css"]
+
+
 

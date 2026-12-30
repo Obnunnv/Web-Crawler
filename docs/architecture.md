@@ -1,33 +1,27 @@
 # Architecture
 
-## Components
+## Application boundaries
 
-`engine.py` coordinates asynchronous work. It claims durable frontier items in breadth-first order, waits for the current depth to finish, applies scope and robots policies, fetches responses, extracts content, and commits results. The depth barrier preserves shortest-path depth when requests finish out of order.
+The browser uses static HTML, CSS and JavaScript served by the backend. `web.py` handles HTTP, cookies, CSRF, host checks and request limits. `identity.py` manages accounts, roles, sessions and audit records. `workspace.py` enforces resource permissions for both web and CLI operations.
 
-`network.py` performs bounded HTTP requests in worker threads. DNS results are checked and the connection is pinned to a validated address. TLS verifies the original hostname. Redirects are handled by the engine so scope, robots, and network checks apply to each hop.
-
-`extract.py` contains MIME-based extraction functions and an extension registry. HTML extraction records titles, descriptions, headings, links, canonical hints, and JSON-LD. XML and feed extraction reject DTD and entity declarations. PDF extraction is optional. Register a trusted callable in `EXTRACTORS` to add a MIME type.
-
-`storage.py` defines the storage protocol and SQLite implementation. The engine accesses storage through that boundary. SQLite uses WAL, transactions, unique frontier keys, lease tokens, and schema versioning. A stale token cannot commit work after recovery.
-
-`service.py` provides application operations and streaming exports. `web.py` serves a loopback-only JSON API and dashboard. `cli.py` manages process ownership and command-line operations.
+`service.py` owns crawl execution, resource limits and streaming exports. Multiple jobs run in separate threads with their own asynchronous event loops. A shared gate coordinates total requests and per-origin spacing across jobs. The crawling engine, extraction modules and network transport remain independent of HTTP authentication.
 
 ## Persistence
 
-A crawl has a configuration and status. Frontier rows track URL, depth, attempts, lease ownership, eligibility, and outcome. Pages retain extracted data and a SHA-256 fingerprint. Links and fetch errors are stored separately. FTS5 indexes page title and text using SQLite triggers.
+SQLite uses WAL, transactions, FTS5 triggers and versioned migrations. The schema stores users, roles, session hashes, audit events, settings, ownership and explicit sharing grants alongside crawl data. Fingerprint observations are scoped by owner. A revisit retains previous snapshots and creates a new job owned by the requesting operator.
 
-Fingerprints cover whitespace-normalized title and extracted text. Metadata-only changes do not change the fingerprint. The latest observation for each requested URL is compared with the new content to classify a page as new, changed, or unchanged. Each crawl retains its own page snapshot.
+A process lock protects job ownership and recovery. One application process may run jobs for a given SQLite database. On startup, interrupted jobs become paused and stale leases are released. The operator resumes them explicitly.
 
-## Recovery and limits
+## Authorization
 
-The job-owning process holds an advisory lock next to the database. On startup it changes interrupted running jobs to paused and releases old leases. Resume is explicit. Successful page persistence, link discovery, and frontier completion share a transaction.
+Every crawl has an owner. An operator needs the relevant role permission and ownership or an explicit share. Read grants permit inspection and export. Run grants additionally permit start and pause. Only the owner can share or delete a crawl. Administrators have no automatic access to other operators' crawl content.
 
-The page budget counts unique URLs first attempted, including failed or robots-blocked URLs. Retries do not consume additional page budget. The discovery limit bounds frontier entries. Reaching a page budget completes the job with any remaining pending entries retained for a later revisit. Depth zero includes only seeds.
+Built-in roles are immutable. Custom roles may contain a subset of defined permissions. Administrators can grant and manage only permissions they themselves hold. The final built-in administrator cannot be disabled or demoted.
 
-## PostgreSQL migration
+## Scaling
 
-Implement the `Storage` protocol with equivalent transaction and lease semantics. Replace SQLite FTS5 search with PostgreSQL full-text indexes, and use row-level locking for claims. The current process lock and startup recovery assume a single owner. Distributed operation would require a separate ownership and lease design. No PostgreSQL backend is included.
+The storage protocol separates the crawler from SQLite. A PostgreSQL backend would need equivalent ownership, authorization, search, transactions and lease semantics. Multiple application replicas also need distributed ownership, global rate limits and coordinated recovery. This release supports concurrent operators in one service process, with a private SQLite volume.
 
 ## Extension points
 
-Add a trusted MIME extractor to the registry, implement the fetcher protocol for alternative transports, or implement the storage protocol for another database. Keep network security and response limits in every transport. Browser rendering runs in a separate subprocess and remains disabled by default.
+Register a trusted MIME extractor in `EXTRACTORS` or implement the fetcher protocol. Optional browser rendering requires independent network isolation. Keep authentication and authorization at the workspace boundary when adding routes.

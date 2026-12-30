@@ -15,6 +15,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Check frontend syntax
+        run: node --check src/bassoon/app.js
       - name: Compile
         run: python -m compileall -q src tests
       - name: Test
@@ -22,7 +24,41 @@ jobs:
           PYTHONPATH: src
         run: >-
           python -c 'import faulthandler, unittest;
-          faulthandler.dump_traceback_later(45, exit=True);
+          faulthandler.dump_traceback_later(90, exit=True);
           unittest.main(module=None, argv=["unittest", "discover", "-s", "tests", "-v"])'
 
+
+
+
+  containers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose files
+        run: |
+          docker compose config -q
+          BASSOON_DOMAIN=crawler.example.com docker compose -f compose.remote.yml config -q
+      - name: Build image
+        run: docker build -t bassoon-ci .
+      - name: Validate proxy configuration
+        run: docker run --rm -e BASSOON_DOMAIN=crawler.example.com -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2 caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Smoke test container
+        run: |
+          docker volume create bassoon-ci-data
+          printf '%s\n' 'ci-only test password' | docker run --rm -i -v bassoon-ci-data:/data bassoon-ci --password-stdin init-admin admin
+          docker run -d --name bassoon-ci-app -v bassoon-ci-data:/data \
+            -e BASSOON_HOST=0.0.0.0 -e BASSOON_CONTAINER_LOOPBACK=true \
+            -e BASSOON_PUBLIC_ORIGIN=http://127.0.0.1:8080 bassoon-ci
+          for i in $(seq 1 30); do
+            if docker exec bassoon-ci-app python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz',timeout=2).read()"; then exit 0; fi
+            sleep 1
+          done
+          docker logs bassoon-ci-app
+          exit 1
+      - name: Clean up
+        if: always()
+        run: |
+          docker rm -f bassoon-ci-app || true
+          docker volume rm bassoon-ci-data || true
 

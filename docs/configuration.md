@@ -1,49 +1,68 @@
 # Configuration and API
 
-## Crawl settings
+## Deployment settings
 
-The dashboard provides common settings and an advanced section. The API accepts a JSON object matching `CrawlConfig` in `src/bassoon/engine.py`.
-
-| Setting | Default | Meaning |
+| Environment variable | Default | Purpose |
 |---|---|---|
-| seeds | Required | One to 100 HTTP(S) URLs |
-| max_depth | 3 | Maximum link depth, with seeds at zero |
-| max_pages | 1000 | Unique URLs attempted |
-| max_discovered | 100000 | Maximum frontier entries |
-| concurrency | 10 | Concurrent page tasks |
-| per_origin | 2 | Concurrent requests per origin |
-| delay | 1.0 | Minimum seconds between starts per origin |
-| retries | 3 | Additional attempts for transient failures |
-| timeout | 20 | HTTP socket timeout in seconds |
-| max_bytes | 5000000 | Maximum response and decoded body size |
-| subdomains | false | Include subdomains of seed hosts |
-| allow_private | false | Permit private destinations for trusted local testing |
-| user_agent | MiniatureBassoon/0.1 | HTTP identification and robots matching |
-| headers | {} | Extra request headers |
-| sitemaps | true | Discover same-origin sitemaps declared in robots.txt |
-| render_js | false | Enable optional browser rendering |
+| BASSOON_DB | bassoon.sqlite | SQLite database path |
+| BASSOON_HOST | 127.0.0.1 | HTTP bind address |
+| BASSOON_PORT | 8080 | HTTP bind port |
+| BASSOON_PUBLIC_ORIGIN | Loopback HTTP origin | Exact browser origin |
+| BASSOON_SESSION_SECONDS | 43200 | Absolute session lifetime |
+| BASSOON_IDLE_SECONDS | 1800 | Idle session lifetime |
+| BASSOON_TRUSTED_PROXIES | Empty | Comma-separated exact proxy IPs |
+| BASSOON_CONTAINER_LOOPBACK | false | Permit loopback HTTP origin on a container bind |
+| BASSOON_ALLOW_PRIVATE_CRAWLS | false | Allow administrators to enable private crawling |
+| BASSOON_ALLOW_BROWSER | false | Allow administrators to enable browser rendering |
+| BASSOON_LOG_LEVEL | INFO | Python logging level |
+| BASSOON_USER | Empty | Default CLI username |
 
-Authentication, cookies, host overrides, and hop-by-hop headers are restricted. Cross-origin redirects are blocked when custom headers are configured. Do not put secrets in crawl configuration.
+Remote origins require HTTPS. A non-loopback HTTP binding requires an explicit container loopback policy. Use it only when the host publishes the container port on loopback. The application trusts `X-Real-IP` only from configured proxy IPs.
 
-## Local API
+## Permissions
 
-The dashboard uses the following endpoints. All mutating requests require the `X-Bassoon-Token` header obtained from the dashboard's meta element. The service checks the Host and Origin headers.
+Crawl permissions are `crawl.create`, `crawl.read`, `crawl.run`, `crawl.share`, `crawl.delete`, `crawl.private` and `crawl.browser`. Administrative permissions are `admin.users`, `admin.roles`, `admin.settings`, `admin.audit`, `admin.health` and `admin.migrate`.
+
+The built-in Operator role has ordinary crawl permissions. The Administrator role has all permissions. Private and browser crawling also require deployment and administrator enablement. Administration does not grant access to another operator's crawl data.
+
+## API
+
+The browser receives an HttpOnly session cookie from `POST /api/login`. `GET /api/session` returns the current user and a CSRF token. Every POST requires the exact configured Origin and `X-Bassoon-Request: 1`. Authenticated POST requests also require `X-Bassoon-CSRF`. The login body contains username and password. Passwords and tokens must stay out of logs.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | /api/crawls | List jobs |
-| POST | /api/crawls | Create a paused job |
-| GET | /api/crawls/{id} | Read job configuration and status |
+| POST | /api/login | Sign in |
+| POST | /api/logout | End the session |
+| POST | /api/session/touch | Record user activity |
+| POST | /api/profile | Update display name or password |
+| GET, POST | /api/crawls | List or create accessible crawls |
+| GET | /api/crawls/{id} | Read a crawl |
 | POST | /api/crawls/{id}/start | Start or resume |
-| POST | /api/crawls/{id}/pause | Request a pause |
-| POST | /api/crawls/{id}/revisit | Create a paused revisit |
-| GET | /api/crawls/{id}/stats | State counts, changes, domains, errors, and sampled links |
-| GET | /api/crawls/{id}/pages?limit=25&offset=0 | Inspect page records |
-| GET | /api/crawls/{id}/search?q=terms | Search title and text |
-| GET | /api/crawls/{id}/export?format=jsonl | Stream JSON, JSONL, or CSV |
+| POST | /api/crawls/{id}/pause | Pause |
+| POST | /api/crawls/{id}/revisit | Create a new comparison |
+| POST | /api/crawls/{id}/delete | Delete an owned, stopped crawl |
+| GET, POST | /api/crawls/{id}/shares | Inspect or change owner grants |
+| GET | /api/contacts | Available sharing recipients |
+| GET | /api/crawls/{id}/stats | Progress, errors and sampled links |
+| GET | /api/crawls/{id}/pages | Paginated page records |
+| GET | /api/crawls/{id}/search?q=terms | Full-text search |
+| GET | /api/crawls/{id}/export?format=jsonl | Stream JSON, JSONL or CSV |
+| GET, POST | /api/admin/users | List or create accounts |
+| POST | /api/admin/users/{id} | Change role, active state or password |
+| GET | /api/admin/role-options | Assignable roles |
+| GET, POST | /api/admin/roles | List or create roles |
+| POST | /api/admin/roles/{id} | Edit a custom role |
+| GET | /api/admin/permissions | Available permissions |
+| GET, POST | /api/admin/settings | Resource limits |
+| GET, POST | /api/admin/integrations | Deployment and integration policy |
+| GET | /api/admin/health | Job and database status |
+| GET | /api/admin/audit | Recent audit events |
+| GET | /api/admin/operations | Recent operational events |
+| POST | /api/admin/adopt-legacy | Assign unowned legacy crawls |
+| GET | /healthz | Minimal unauthenticated health check |
 
-The search endpoint treats words as literal terms combined with AND. It does not expose raw FTS query syntax. Page listings are capped at 100 records per request.
+Crawl creation accepts the `CrawlConfig` fields in `engine.py`. Seeds are required. Limits include depth, pages, discovered URLs, concurrency, per-origin concurrency, delay, retries, timeout and response bytes. Sharing accepts a user ID and permission `read`, `run` or null to revoke.
 
-## Incremental crawling
+## Resource limits
 
-Create a revisit from a previous job, then start it. The new job inherits the original configuration and frontier. It re-fetches URLs and also discovers new links within the configured limits. Changed, unchanged, and new counts appear in the dashboard. Revisit does not infer deletion from a failed request or missing link.
+Administrators can set maximum active jobs, active jobs per owner, simultaneous HTTP requests, pages per job and stored jobs per owner. Lowering active limits does not terminate existing jobs. Disabling an integration requests a pause for affected jobs.

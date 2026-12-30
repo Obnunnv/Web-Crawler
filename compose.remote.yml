@@ -1,0 +1,59 @@
+services:
+  app:
+    build: .
+    image: miniature-bassoon:local
+    environment:
+      BASSOON_DB: /data/bassoon.sqlite
+      BASSOON_HOST: 0.0.0.0
+      BASSOON_PORT: "8080"
+      BASSOON_PUBLIC_ORIGIN: "https://${BASSOON_DOMAIN:?Set BASSOON_DOMAIN}"
+      BASSOON_TRUSTED_PROXIES: "172.30.89.2"
+      BASSOON_LOG_LEVEL: "${BASSOON_LOG_LEVEL:-INFO}"
+      BASSOON_SESSION_SECONDS: "${BASSOON_SESSION_SECONDS:-43200}"
+      BASSOON_IDLE_SECONDS: "${BASSOON_IDLE_SECONDS:-1800}"
+    volumes:
+      - remote-data:/data
+    networks:
+      - backend
+      - egress
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    init: true
+    restart: unless-stopped
+  proxy:
+    image: caddy:2
+    environment:
+      BASSOON_DOMAIN: "${BASSOON_DOMAIN:?Set BASSOON_DOMAIN}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      backend:
+        ipv4_address: 172.30.89.2
+      edge:
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+networks:
+  backend:
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.89.0/24
+  egress:
+  edge:
+volumes:
+  remote-data:
+  caddy-data:
+  caddy-config:
+
